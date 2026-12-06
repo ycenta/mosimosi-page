@@ -3,52 +3,72 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0f1115">
+  <meta name="theme-color" content="#f5fafd" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1416" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="referrer" content="no-referrer">
   <title>mosimosi</title>
   <link rel="icon" href="icon.svg">
   <link rel="apple-touch-icon" href="icon.svg">
   <link rel="manifest" href="manifest.webmanifest">
+  <link rel="preload" href="roboto-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="client.css">
 </head>
 <body>
-  <header class="bar">
-    <div class="brand"><img src="icon.svg" alt=""><span id="title">mosimosi</span></div>
-    <div id="online" class="online" hidden><span class="dot"></span><span class="label"></span></div>
-    <button id="menu" class="icon-btn" hidden aria-label="Menu">⋯</button>
+  <header class="app-bar">
+    <img class="app-bar-icon" src="icon.svg" alt="">
+    <h1 id="title" class="app-bar-title">mosimosi</h1>
+    <span id="online" class="status-chip" hidden><span class="dot"></span><span class="label"></span></span>
+    <button id="menu" class="icon-button" type="button" aria-label="Plus d’options" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>
+    </button>
   </header>
 
   <main id="app">
     <section id="screen-nolink" class="screen" hidden>
-      <div class="card center">
-        <h1>Aucune machine liée</h1>
-        <p>Ouvre le lien (ou scanne le QR code) affiché dans l'interface mosimosi de ta Raspberry Pi, onglet « Connexion ».</p>
+      <div class="hero">
+        <span class="hero-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg></span>
+        <h2 class="headline">Aucune machine liée</h2>
+        <p class="supporting">Sur ta Raspberry Pi, lance <code>mosimosi status</code> et scanne le QR code, ou ouvre le lien qu’il affiche.</p>
       </div>
     </section>
 
     <section id="screen-lock" class="screen" hidden>
-      <form id="unlock" class="card center">
-        <h1>Mot de passe</h1>
-        <p class="muted">Celui affiché dans l'interface de la Pi. Il ne quitte jamais ce téléphone : il sert à chiffrer les échanges.</p>
-        <input id="password" type="password" autocomplete="current-password" placeholder="xxxx-xxxx-xxxx" required>
-        <button class="btn primary">Déverrouiller</button>
-        <p id="unlock-msg" class="msg"></p>
+      <form id="unlock" class="hero">
+        <span class="hero-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg></span>
+        <h2 class="headline">Déverrouiller</h2>
+        <p class="supporting">Tape le mot de passe affiché par <code>mosimosi status</code>. Il reste sur cet appareil et sert à chiffrer les échanges.</p>
+        <label class="text-field">
+          <input id="password" type="password" autocomplete="current-password" placeholder=" " required>
+          <span class="text-field-label">Mot de passe</span>
+        </label>
+        <p id="unlock-msg" class="field-error" role="alert"></p>
+        <button class="filled-button wide">Déverrouiller</button>
       </form>
     </section>
 
     <section id="screen-main" class="screen" hidden>
-      <div id="notice" class="notice" hidden></div>
+      <div id="notice" class="banner" role="alert" hidden></div>
       <div id="flows" class="flows"></div>
     </section>
   </main>
 
-  <div id="sheet" class="sheet" hidden>
-    <div class="sheet-body">
-      <button id="refresh" class="btn">Actualiser</button>
-      <button id="lock" class="btn">Verrouiller (oublier le mot de passe)</button>
-      <button id="forget" class="btn danger">Délier cet appareil</button>
-      <button id="close-sheet" class="btn ghost">Fermer</button>
+  <div id="sheet" class="scrim" hidden>
+    <div class="bottom-sheet" role="dialog" aria-label="Options">
+      <span class="drag-handle"></span>
+      <button id="refresh" class="list-item" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+        <span>Actualiser les flows</span>
+      </button>
+      <button id="lock" class="list-item" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
+        <span>Verrouiller<small>Oublie le mot de passe sur cet appareil</small></span>
+      </button>
+      <button id="forget" class="list-item danger" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg>
+        <span>Délier cet appareil<small>Il faudra rescanner le QR code</small></span>
+      </button>
+      <button id="close-sheet" class="text-button" type="button">Fermer</button>
     </div>
   </div>
 

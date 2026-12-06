@@ -156,7 +156,11 @@ function expired() {
 function connect() {
   if (app.source) app.source.close();
   if (expired()) return notice('Le lien a expiré (plus de 24 h sans ouvrir cette page). Ouvre un nouveau lien depuis l’interface de la Pi.', 'error');
-  const params = new URLSearchParams({ v: '1.2', channels: [channel('s'), channel(`r:${app.saved.client}`)].join(',') });
+  const channels = [channel('s'), channel(`r:${app.saved.client}`)];
+  const notes = notesRoom();
+  if (notes) channels.push(`${notes}::$chat`);
+  app.connectedNotes = notes;
+  const params = new URLSearchParams({ v: '1.2', channels: channels.join(',') });
   if (app.saved.key) params.set('key', app.saved.key);
   else params.set('accessToken', app.saved.token);
   const source = new EventSource(`${ABLY}/sse?${params}`);
@@ -202,6 +206,7 @@ function assemble(sender, data) {
 }
 
 async function onMessage(message) {
+  if (message.name === 'chat.message') return onNote(message);
   if (message.name === 'denied') {
     for (const [, waiter] of app.pending) waiter.reject(new Error('denied'));
     app.pending.clear();
@@ -291,11 +296,10 @@ function show(name) {
   $('menu').hidden = name !== 'main';
 }
 
-function notice(text, kind = '') {
+function notice(text) {
   const el = $('notice');
   el.hidden = !text;
   el.textContent = text || '';
-  el.className = `notice ${kind}`;
   if (text) show('main');
 }
 
@@ -303,8 +307,9 @@ function showOnline() {
   const el = $('online');
   el.hidden = false;
   const fresh = app.lastState && Date.now() - app.lastState < STALE_MS;
-  el.className = `online ${fresh ? 'on' : 'off'}`;
-  el.querySelector('.label').textContent = fresh ? 'en ligne' : 'hors ligne ?';
+  el.className = `status-chip ${fresh ? 'on' : 'off'}`;
+  el.querySelector('.label').textContent = fresh ? 'En ligne' : 'Hors ligne ?';
+  el.title = fresh ? 'La machine a répondu récemment' : 'Pas de nouvelles de la machine depuis plus de 10 minutes';
 }
 setInterval(showOnline, 30000);
 
@@ -327,7 +332,7 @@ async function unlock(event) {
     renewToken();
   } catch (error) {
     app.key = null;
-    msg.textContent = error.message === 'denied' ? 'Mot de passe incorrect.' : error.message;
+    msg.textContent = error.message === 'denied' ? 'Mot de passe incorrect. Vérifie-le avec mosimosi status.' : error.message;
   } finally {
     button.disabled = false;
   }
@@ -343,12 +348,14 @@ function setManifest(manifest) {
   save();
   $('title').textContent = manifest.name || app.saved.name || 'mosimosi';
   if (before !== JSON.stringify(manifest)) renderFlows();
+  // A notes room appeared or changed: listen to it too.
+  if (app.source && (notesRoom() || '') !== (app.connectedNotes || '')) connect();
 }
 
 function renderFlows() {
   const list = $('flows');
   const flows = (app.manifest && app.manifest.flows) || [];
-  list.replaceChildren(...flows.map(flowCard));
+  list.replaceChildren(...(notesRoom() ? [notesCard()] : []), ...flows.map(flowCard));
   if (!flows.length) list.append(h('div', { class: 'card center muted' }, 'Aucun flow actif sur la Pi.'));
 }
 
@@ -371,57 +378,93 @@ function choicesOf(field) {
     });
 }
 
-/** One form control; returns { el, read(), reset() }. */
-function widget(field, card) {
+// Material icons (Apache 2.0), inline so the page loads nothing from elsewhere.
+const ICONS = {
+  send: 'M2.01 21L23 12 2.01 3 2 10l15 2-15 2z',
+  photo: 'M12 15.2a3.2 3.2 0 100-6.4 3.2 3.2 0 000 6.4zM9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z',
+  check: 'M9 16.17L4.83 12l-1.42 1.42L9 19 21 7l-1.41-1.41z',
+  done: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z',
+  error: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z',
+  play: 'M8 5v14l11-7z',
+};
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
+/** An outlined text field with a floating label; the flow's example goes below as supporting text. */
+function textField(control, label, support) {
+  return h('label', { class: 'text-field' }, control, h('span', { class: 'text-field-label' }, label), support ? h('span', { class: 'text-field-support' }, support) : null);
+}
+
+/** One form control; returns { el, read(), reset(), input }. */
+function widget(field) {
   const label = field.label || field.name;
+  const support = field.placeholder ? `Ex. ${field.placeholder}` : null;
   if (field.type === 'textarea') {
-    const el = h('textarea', { placeholder: field.placeholder || '', rows: 3 });
-    return { el: h('label', { class: 'field' }, h('span', { class: 'label' }, label), el), read: () => el.value, reset: () => (el.value = ''), input: el };
+    const el = h('textarea', { placeholder: ' ', rows: 3 });
+    return { el: textField(el, label, support), read: () => el.value, reset: () => (el.value = ''), input: el };
   }
   if (field.type === 'number') {
-    const el = h('input', { type: 'number', inputmode: 'decimal', step: 'any', placeholder: field.placeholder || '' });
-    return { el: h('label', { class: 'field' }, h('span', { class: 'label' }, label), el), read: () => (el.value === '' ? null : Number(el.value)), reset: () => (el.value = ''), input: el };
+    const el = h('input', { type: 'number', inputmode: 'decimal', step: 'any', placeholder: ' ' });
+    return { el: textField(el, label, support), read: () => (el.value === '' ? null : Number(el.value)), reset: () => (el.value = ''), input: el };
   }
   if (field.type === 'toggle') {
-    const box = h('input', { type: 'checkbox' });
-    return { el: h('label', { class: 'toggle' }, h('span', {}, label), h('span', { class: 'switch' }, box, h('span', { class: 'knob' }))), read: () => box.checked, reset: () => {}, input: box };
+    const box = h('input', { type: 'checkbox', role: 'switch' });
+    const handle = h('span', { class: 'handle' }, icon('check'));
+    return {
+      el: h('label', { class: 'switch-row' }, h('span', { class: 'switch-label' }, label), h('span', { class: 'switch' }, box, h('span', { class: 'track' }), handle)),
+      read: () => box.checked,
+      reset: () => {},
+      input: box,
+    };
   }
   if (field.type === 'select') {
     const el = h('select', {}, choicesOf(field).map((c) => h('option', { value: c.value }, c.label)));
-    return { el: h('label', { class: 'field' }, h('span', { class: 'label' }, label), el), read: () => el.value, reset: () => {}, input: el };
+    return { el: textField(el, label, null), read: () => el.value, reset: () => {}, input: el };
   }
   if (field.type === 'image') {
     const file = h('input', { type: 'file', accept: 'image/*', hidden: true });
-    const preview = h('img', { class: 'preview', hidden: true });
-    const pick = h('button', { type: 'button', class: 'btn' }, 'Choisir une photo');
+    const preview = h('img', { class: 'preview', alt: '', hidden: true });
+    const text = h('span', {}, 'Choisir une photo');
+    const pick = h('button', { type: 'button', class: 'outlined-button' }, icon('photo'), text);
     let image = null;
     pick.addEventListener('click', () => file.click());
     file.addEventListener('change', async () => {
       if (!file.files[0]) return;
-      pick.textContent = 'Préparation…';
+      text.textContent = 'Préparation…';
       try {
         image = await shrink(file.files[0]);
         preview.src = `data:${image.mime};base64,${image.data}`;
         preview.hidden = false;
-        pick.textContent = 'Changer de photo';
+        text.textContent = 'Changer de photo';
       } catch (error) {
-        pick.textContent = 'Choisir une photo';
+        text.textContent = 'Choisir une photo';
         alert(error.message);
       }
     });
     return {
-      el: h('div', { class: 'field image-in' }, h('span', { class: 'label' }, label), preview, pick, file),
+      el: h('div', { class: 'image-field' }, h('span', { class: 'field-title' }, label), preview, pick, file),
       read: () => image,
-      reset: () => ((image = null), (preview.hidden = true), (file.value = ''), (pick.textContent = 'Choisir une photo')),
+      reset: () => ((image = null), (preview.hidden = true), (file.value = ''), (text.textContent = 'Choisir une photo')),
       input: pick,
     };
   }
-  const el = h('input', { placeholder: field.placeholder || '', enterkeyhint: 'send' });
-  return { el: h('label', { class: 'field' }, h('span', { class: 'label' }, label), el), read: () => el.value, reset: () => (el.value = ''), input: el };
+  const el = h('input', { placeholder: ' ', enterkeyhint: 'send', autocomplete: 'off' });
+  return { el: textField(el, label, support), read: () => el.value, reset: () => (el.value = ''), input: el };
+}
+
+function showError(container, message) {
+  container.replaceChildren(h('div', { class: 'result-error', role: 'alert' }, icon('error'), h('div', { class: 'result-body' }, message)));
 }
 
 function flowCard(flow) {
-  const result = h('div', { class: 'result' });
+  const result = h('div', { class: 'result', 'aria-live': 'polite' });
   const input = flow.input || {};
   const fields = fieldsOf(input);
   let control;
@@ -429,7 +472,6 @@ function flowCard(flow) {
   const run = async (value, button) => {
     if (button) button.disabled = true;
     card.classList.add('busy');
-    result.replaceChildren(h('div', { class: 'spinner' }));
     const slow = fields.some((f) => f.type === 'image');
     try {
       const reply = await call('run', { route: flow.route, value }, app.key, slow ? 120000 : 60000);
@@ -437,10 +479,10 @@ function flowCard(flow) {
       return reply.data && reply.data.ok;
     } catch (error) {
       if (error.message === 'denied') {
-        lockNow('Le mot de passe a changé sur la Pi.');
+        lockNow('Le mot de passe a changé sur la machine.');
         return false;
       }
-      result.replaceChildren(h('p', { class: 'error' }, error.message));
+      showError(result, error.message);
       return false;
     } finally {
       if (button) button.disabled = false;
@@ -450,7 +492,7 @@ function flowCard(flow) {
   };
 
   if (!fields.length) {
-    const button = h('button', { class: 'btn primary wide', onclick: () => run(null, button) }, input.submit || input.label || 'Lancer');
+    const button = h('button', { class: 'filled-button wide', onclick: () => run(null, button) }, icon('play'), input.submit || input.label || 'Lancer');
     control = button;
   } else if (fields.length === 1 && fields[0].type === 'toggle') {
     // A lone switch sends itself.
@@ -470,14 +512,19 @@ function flowCard(flow) {
     control = w.el;
   } else {
     const widgets = fields.map((field) => [field, widget(field)]);
-    const button = h('button', { class: 'btn primary wide' }, input.submit || 'Envoyer');
+    const single = fields.length === 1 && fields[0].type === 'text';
+    const button = single
+      ? h('button', { class: 'send-fab', 'aria-label': input.submit || 'Envoyer', title: input.submit || 'Envoyer' }, icon('send'))
+      : h('button', { class: 'filled-button wide' }, icon('send'), input.submit || 'Envoyer');
     const submit = async (event) => {
       event.preventDefault();
       const value = {};
       for (const [field, w] of widgets) {
+        w.el.classList.remove('invalid');
         const v = w.read();
         if (field.required && (v === null || v === undefined || (typeof v === 'string' && !v.trim()))) {
-          result.replaceChildren(h('p', { class: 'error' }, `« ${field.label || field.name} » est requis`));
+          w.el.classList.add('invalid');
+          showError(result, `Remplis « ${field.label || field.name} » avant d’envoyer.`);
           w.input.focus();
           return;
         }
@@ -487,18 +534,18 @@ function flowCard(flow) {
         for (const [field, w] of widgets) if (field.type !== 'toggle' && field.type !== 'select') w.reset();
       }
     };
-    const single = fields.length === 1 && fields[0].type === 'text';
     control = h(
       'form',
-      { class: `send ${single ? 'single' : ''}`, onsubmit: submit },
-      single ? h('div', { class: 'send-row' }, widgets[0][1].el, h('button', { class: 'btn primary' }, input.submit || 'Envoyer')) : [widgets.map(([, w]) => w.el), button],
+      { onsubmit: submit },
+      single ? h('div', { class: 'inline-send' }, widgets[0][1].el, button) : [widgets.map(([, w]) => w.el), button],
     );
   }
 
   const card = h(
     'article',
-    { class: 'card flow' },
-    h('header', {}, h('h2', {}, flow.name), flow.description ? h('p', { class: 'muted' }, flow.description) : null),
+    { class: 'card' },
+    h('div', { class: 'progress', role: 'progressbar', 'aria-label': 'Envoi en cours' }),
+    h('header', { class: 'card-head' }, h('h2', { class: 'card-title' }, flow.name), flow.description ? h('p', { class: 'card-subtitle' }, flow.description) : null),
     control,
     result,
   );
@@ -506,18 +553,19 @@ function flowCard(flow) {
 }
 
 function renderResult(container, data) {
-  if (!data.ok) return container.replaceChildren(h('p', { class: 'error' }, data.error || 'Échec'));
+  if (!data.ok) return showError(container, data.error || 'La machine n’a pas pu exécuter ce flow.');
   const output = data.output || { type: 'none' };
-  const meta = h('span', { class: 'meta' }, `${data.ms} ms`);
   let body;
-  if (output.type === 'text') body = output.value ? h('pre', {}, output.value) : h('p', { class: 'ok' }, '✓ Fait');
+  if (output.type === 'text' && output.value) body = h('p', { class: 'result-text' }, output.value);
   else if (output.type === 'json') body = h('pre', {}, JSON.stringify(output.value, null, 2));
-  else if (output.type === 'image') body = h('img', { class: 'out', src: `data:${output.mime};base64,${output.data}` });
-  else body = h('p', { class: 'ok' }, '✓ Fait');
+  else if (output.type === 'image') body = h('img', { class: 'out', alt: 'Image renvoyée par la machine', src: `data:${output.mime};base64,${output.data}` });
+  else body = h('span', {}, 'Fait');
   const logs = (data.logs || []).map((log, i) =>
-    h('details', { class: 'log' }, h('summary', {}, `${i + 1}. ${log.kind} ${log.name || ''} · ${log.status} · ${log.ms} ms`), h('pre', {}, log.output || log.error || ''), log.console ? h('pre', {}, log.console) : null),
+    h('details', {}, h('summary', {}, `Étape ${i + 1} : ${log.name || log.kind}, statut ${log.status}, ${log.ms} ms`), h('pre', {}, log.output || log.error || ''), log.console ? h('pre', {}, log.console) : null),
   );
-  container.replaceChildren(body, ...logs, meta);
+  container.replaceChildren(
+    h('div', { class: 'result-ok' }, icon('done'), h('div', { class: 'result-body' }, body, ...logs, h('span', { class: 'result-time' }, `Exécuté en ${data.ms} ms`))),
+  );
 }
 
 /** Downscales a photo to fit Ably comfortably (JPEG, 1600 px max). */
@@ -534,6 +582,133 @@ async function shrink(file) {
   return { mime: 'image/jpeg', data };
 }
 
+// ------------------------------------------------------------------ notes (Ably Chat)
+// Notes are plain Ably Chat messages (not encrypted), so a phone shortcut can send
+// them with one HTTP request. Images are never in the message: only their URL, in
+// metadata.images = [{url}] (they are uploaded to a storage first).
+
+const notes = { items: new Map(), list: null, loaded: false };
+
+function notesRoom() {
+  const manifest = app.manifest || (app.saved && app.saved.manifest);
+  return (manifest && manifest.notes && manifest.notes.room) || null;
+}
+
+function chatHeaders(json) {
+  const headers = { Authorization: authHeader() };
+  if (json) headers['Content-Type'] = 'application/json';
+  // With an API key (no token), Ably Chat needs a client id, base64-encoded.
+  if (app.saved.key) headers['X-Ably-ClientId'] = btoa('mosimosi-web');
+  return headers;
+}
+
+const chatUrl = () => `${ABLY}/chat/v4/rooms/${encodeURIComponent(notesRoom())}/messages`;
+
+function noteImage(metadata) {
+  const m = metadata || {};
+  const first = Array.isArray(m.images) ? m.images[0] : null;
+  const url = (first && (first.url || first)) || m.imageUrl || m.image_url || '';
+  return typeof url === 'string' && /^https?:\/\//.test(url) ? url : '';
+}
+
+function addNote(note) {
+  if (!note || !note.serial || note.action === 'message.delete') {
+    if (note && note.serial) notes.items.delete(note.serial);
+  } else {
+    notes.items.set(note.serial, note);
+  }
+  renderNotes();
+}
+
+/** A note arriving live on the `<room>::$chat` channel. */
+function onNote(message) {
+  const data = message.data && typeof message.data === 'object' ? message.data : {};
+  const extras = message.extras || {};
+  addNote({
+    serial: message.serial || message.id,
+    text: data.text || '',
+    metadata: data.metadata || {},
+    clientId: message.clientId || '',
+    timestamp: message.timestamp || Date.now(),
+    action: message.action || (extras.headers && extras.headers.action) || 'message.create',
+  });
+}
+
+async function loadNotes() {
+  try {
+    const response = await fetch(`${chatUrl()}?direction=backwards&limit=30`, { headers: chatHeaders(false) });
+    if (!response.ok) throw new Error(`Ably ${response.status}`);
+    const items = await response.json();
+    for (const note of Array.isArray(items) ? items : items.items || []) notes.items.set(note.serial, note);
+    notes.loaded = true;
+    notes.error = null;
+  } catch (error) {
+    notes.error = `Notes indisponibles (${error.message})`;
+  }
+  renderNotes();
+}
+
+async function sendNote(text) {
+  const response = await fetch(chatUrl(), { method: 'POST', headers: chatHeaders(true), body: JSON.stringify({ text }) });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((body.error && body.error.message) || `Ably ${response.status}`);
+  // The live event usually arrives first, with every field; keep it if so.
+  if (body.serial && !notes.items.has(body.serial)) {
+    addNote({ clientId: 'moi', ...body, text, metadata: body.metadata || {}, timestamp: body.timestamp || Date.now() });
+  }
+}
+
+function renderNotes() {
+  if (!notes.list) return;
+  const items = [...notes.items.values()].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, 30);
+  notes.list.replaceChildren(
+    ...(notes.error ? [h('li', { class: 'empty' }, notes.error)] : []),
+    ...items.map((note) => {
+      const image = noteImage(note.metadata);
+      return h(
+        'li',
+        { class: 'note' },
+        h('div', { class: 'note-meta' }, `${note.clientId || 'inconnu'}, ${new Date(note.timestamp).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}`),
+        note.text ? h('div', { class: 'note-text' }, note.text) : null,
+        image ? h('a', { href: image, target: '_blank', rel: 'noopener noreferrer' }, h('img', { class: 'note-img', src: image, loading: 'lazy', referrerpolicy: 'no-referrer' })) : null,
+      );
+    }),
+  );
+  if (!items.length && !notes.error) notes.list.append(h('li', { class: 'empty' }, notes.loaded ? 'Aucune note. Écris la première ci-dessus.' : 'Chargement des notes…'));
+}
+
+function notesCard() {
+  const field = h('textarea', { rows: 2, placeholder: ' ' });
+  const button = h('button', { class: 'send-fab', 'aria-label': 'Envoyer la note', title: 'Envoyer la note' }, icon('send'));
+  const error = h('div', { class: 'result' });
+  notes.list = h('ul', { class: 'notes' });
+  const submit = async (event) => {
+    event.preventDefault();
+    const text = field.value.trim();
+    if (!text) return field.focus();
+    button.disabled = true;
+    error.replaceChildren();
+    try {
+      await sendNote(text);
+      field.value = '';
+    } catch (e) {
+      showError(error, e.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+  if (!notes.loaded) loadNotes();
+  else renderNotes();
+  return h(
+    'article',
+    { class: 'card' },
+    h('header', { class: 'card-head' }, h('h2', { class: 'card-title' }, 'Notes'), h('p', { class: 'card-subtitle' }, `Partagées dans la room « ${notesRoom()} », sans chiffrement.`)),
+    h('form', { onsubmit: submit }, h('div', { class: 'inline-send' }, textField(field, 'Nouvelle note', null), button)),
+    error,
+    notes.list,
+  );
+}
+
 // ------------------------------------------------------------------ menu & boot
 
 function lockNow(message) {
@@ -543,6 +718,9 @@ function lockNow(message) {
   show('lock');
   $('unlock-msg').textContent = message || '';
 }
+
+// The top app bar takes a tint once the page scrolls under it (M3).
+window.addEventListener('scroll', () => document.querySelector('.app-bar').classList.toggle('scrolled', window.scrollY > 4), { passive: true });
 
 $('unlock').addEventListener('submit', unlock);
 $('menu').addEventListener('click', () => ($('sheet').hidden = false));
@@ -554,7 +732,7 @@ $('refresh').addEventListener('click', async () => {
     setManifest((await call('manifest')).data);
     notice('');
   } catch (error) {
-    notice(error.message, 'error');
+    notice(error.message);
   }
 });
 $('lock').addEventListener('click', () => {
@@ -587,8 +765,8 @@ async function boot() {
     setManifest((await call('manifest')).data);
     renewToken();
   } catch (error) {
-    if (error.message === 'denied') lockNow('Le mot de passe a changé sur la Pi.');
-    else notice(error.message, 'error');
+    if (error.message === 'denied') lockNow('Le mot de passe a changé sur la machine.');
+    else notice(error.message);
   }
 }
 
