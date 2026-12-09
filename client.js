@@ -71,6 +71,13 @@ function loadSaved() {
       key: hash.get('k') || '',
       client: (same && saved.client) || randomId(20),
     };
+    // x = the encryption key itself (base64url): the page is unlocked straight away.
+    const x = hash.get('x');
+    // e = when that temporary access ends (unix seconds).
+    if (x && /^[A-Za-z0-9_-]{43}$/.test(x)) {
+      saved.aes = btoa(atob(x.replace(/-/g, '+').replace(/_/g, '/') + '='));
+      saved.exp = Number(hash.get('e')) || 0;
+    }
     localStorage.setItem(STORE, JSON.stringify(saved));
     // The link holds credentials: keep them out of the address bar and history.
     history.replaceState(null, '', location.pathname + location.search);
@@ -207,8 +214,8 @@ function assemble(sender, data) {
 
 async function onMessage(message) {
   if (message.name === 'chat.message') return onNote(message);
-  if (message.name === 'denied') {
-    for (const [, waiter] of app.pending) waiter.reject(new Error('denied'));
+  if (message.name === 'denied' || message.name === 'expired') {
+    for (const [, waiter] of app.pending) waiter.reject(new Error(message.name));
     app.pending.clear();
     return;
   }
@@ -259,7 +266,11 @@ async function call(op, extra = {}, key = app.key, timeoutMs = 30000) {
   if (expired()) throw new Error('Le lien a expiré : ouvre-en un nouveau depuis la Pi.');
   await Promise.race([app.opened, new Promise((r) => setTimeout(r, 8000))]);
   const id = randomId(16);
-  const sealed = await seal(key, { id, t: Date.now(), op, ...extra }, `cmd:${app.saved.client}`);
+  // A temporary link's key: the agent needs its end to find it ("~<end>~<sealed>").
+  const temporary = key === app.key && app.saved.exp;
+  if (temporary && Date.now() / 1000 >= app.saved.exp) throw new Error('expired');
+  let sealed = await seal(key, { id, t: Date.now(), op, ...extra }, `cmd:${app.saved.client}`);
+  if (temporary) sealed = `~${app.saved.exp}~${sealed}`;
   const reply = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       app.pending.delete(id);
@@ -324,6 +335,7 @@ async function unlock(event) {
     app.key = key;
     const reply = await call('manifest', {}, key);
     app.saved.aes = toBase64(key.raw);
+    delete app.saved.exp;
     save();
     setManifest(reply.data);
     $('password').value = '';
@@ -332,7 +344,10 @@ async function unlock(event) {
     renewToken();
   } catch (error) {
     app.key = null;
-    msg.textContent = error.message === 'denied' ? 'Mot de passe incorrect. Vérifie-le avec mosimosi status.' : error.message;
+    msg.textContent =
+      error.message === 'denied' ? 'Mot de passe incorrect.'
+      : error.message === 'expired' ? 'Cette machine n’accepte que les QR codes temporaires : scanne-en un (mosimosi status).'
+      : error.message;
   } finally {
     button.disabled = false;
   }
@@ -478,10 +493,7 @@ function flowCard(flow) {
       renderResult(result, reply.data || {});
       return reply.data && reply.data.ok;
     } catch (error) {
-      if (error.message === 'denied') {
-        lockNow('Le mot de passe a changé sur la machine.');
-        return false;
-      }
+      if (accessLost(error)) return false;
       showError(result, error.message);
       return false;
     } finally {
@@ -711,9 +723,27 @@ function notesCard() {
 
 // ------------------------------------------------------------------ menu & boot
 
+const EXPIRED_MESSAGE = 'Cet accès a expiré. Scanne un nouveau QR code : mosimosi status, sur la machine.';
+
+/** Handles a refused key: the page locks and says why. Returns true when it did. */
+function accessLost(error) {
+  if (error.message === 'expired') lockNow(EXPIRED_MESSAGE);
+  else if (error.message === 'denied') lockNow('La clé a changé sur la machine. Scanne un nouveau QR code.');
+  else return false;
+  return true;
+}
+
+function showAccessUntil() {
+  const el = $('access-until');
+  if (!el) return;
+  el.hidden = !app.saved.exp;
+  if (app.saved.exp) el.textContent = `Accès valable jusqu’au ${new Date(app.saved.exp * 1000).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}.`;
+}
+
 function lockNow(message) {
   app.key = null;
   delete app.saved.aes;
+  delete app.saved.exp;
   save();
   show('lock');
   $('unlock-msg').textContent = message || '';
@@ -756,6 +786,12 @@ async function boot() {
   if (!app.saved) return show('nolink');
   $('title').textContent = app.saved.name || 'mosimosi';
   connect();
+  if (app.saved.aes && app.saved.exp && Date.now() / 1000 >= app.saved.exp) {
+    connect();
+    lockNow(EXPIRED_MESSAGE);
+    return;
+  }
+  showAccessUntil();
   if (!app.saved.aes) return show('lock');
   app.key = await makeKey(fromBase64(app.saved.aes));
   if (app.saved.manifest) setManifest(app.saved.manifest);
@@ -765,7 +801,7 @@ async function boot() {
     setManifest((await call('manifest')).data);
     renewToken();
   } catch (error) {
-    if (error.message === 'denied') lockNow('Le mot de passe a changé sur la machine.');
+    if (accessLost(error)) return;
     else notice(error.message);
   }
 }

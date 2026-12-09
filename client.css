@@ -325,6 +325,7 @@ main { max-width: 600px; margin: 0 auto; padding: 8px 16px 32px; }
   display: flex; flex-direction: column;
   animation: rise 300ms var(--md-ease);
 }
+.sheet-note { margin: 0 24px 8px; color: var(--md-on-surface-variant); font-size: 14px; line-height: 20px; letter-spacing: 0.25px; }
 .drag-handle { width: 32px; height: 4px; border-radius: 2px; background: var(--md-on-surface-variant); opacity: 0.4; margin: 22px auto 16px; }
 .list-item {
   display: flex; align-items: center; gap: 16px; width: 100%;
